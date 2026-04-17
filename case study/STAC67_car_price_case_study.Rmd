@@ -1,0 +1,622 @@
+---
+title: "STAC67 Case Study on Car Price Prediction"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+
+library(tidyverse)
+library(stringr)
+library(caret)
+library(broom)
+library(knitr)
+library(gridExtra)
+library(olsrr)
+library(tidyr)
+library(car)
+library(kableExtra)
+library(dplyr)
+library(ggplot2)
+```
+
+## Group Information
+
+**Group Members:** Xianyi Du, Jiayu Chen, Siming Wu, Sangyu Xu(Group 12)
+
+**Student Numbers:** 1009919938, 1009631258, 1009353307, 1010081956 (order by name)
+
+**Assigned Job Descriptions:**
+
+Xianyi Du: Responsible for building and selecting regression models,interpreting coefficients, partial eda, and ensuring consistency across all parts.
+
+Jiayu Chen: Writes the introduction, background, and conclusion, and ensures overall clarity, formatting, and coherence of the report.
+
+Wayne Wu: Handles data preprocessing, exploratory data analysis,and visualization to identify key patterns and relationships.
+
+Sangyu Xu: Performs model diagnostics,checks regression assumptions,and interprets diagnostic plots.
+
+
+## Background & Significance
+
+In Serbia, the used-car market is an important market to study. Recent evidence shows that used-car prices have risen by about 6.6% in the first half of 2025(*Rakic, 2025*), while sales have remained strong. This suggests that demand for used cars is still high. However, Serbia ranks 19th in carVertical’s 2025 Used Car Market Transparency Index, which means that price transparency can still be improved(*carVertical, 2025*). Therefore, studying the factors that affect used-car prices is useful. It can help make prices easier to understand and create a more buyer-friendly market.
+
+The pricing of used cars is an important topic in both economics and data analysis, as it reflects depreciation, consumer preferences, and market demand. Prior research has shown that car prices are strongly influenced by factors such as vehicle age and mileage, with newer cars and those with lower mileage generally commanding higher prices. In addition, performance-related characteristics such as horsepower are positively associated with vehicle price, reflecting consumer valuation of performance attributes (*Prieto et al., 2015*). These findings provide a theoretical foundation for applying regression models to analyze car price determinants.
+
+The main research question of this study is: What factors significantly affect used car prices, and how well can a multiple linear regression model explain variation in car price? We hypothesize that newer cars tend to have higher prices, cars with lower mileage tend to be more expensive, and cars with higher horsepower are associated with higher prices. We also expect that categorical variables such as gearbox type, fuel type, car type, and drive type may contribute to systematic price differences.
+
+Before conducting the analysis and EDA is conducted to examine the distribution of car prices and the relationships between price and explanatory variables. Following this, multiple regression models are constructed, compared, and validated. The final model is selected based on both statistical performance and reliable.
+
+
+## Data Cleaning
+```{r}
+car_raw = read.csv("serbia_car_sales_price_2024.csv", check.names = FALSE, stringsAsFactors = FALSE)
+dim(car_raw)
+```
+
+
+```{r, echo=FALSE, results='hide'}
+names(car_raw)
+head(car_raw)
+```
+
+
+```{r, echo=FALSE, results='hide'}
+car_raw = car_raw %>%
+  mutate(across(where(is.character), ~ na_if(trimws(.), "")))
+
+car_clean = car_raw %>%
+  mutate(
+    price = as.numeric(price),
+    year = as.numeric(year),
+    mileage = as.numeric(`car_mileage, km`),
+    engine_capacity = as.numeric(`engine_capacity, cc`),
+    horsepower_num = as.numeric(str_extract(horsepower, "^[0-9]+")),
+    seats_amount = as.numeric(seats_amount),
+
+    seats_amount = replace(
+      seats_amount,
+      is.na(seats_amount),
+      median(seats_amount, na.rm = TRUE)
+    ),
+
+    fuel = ifelse(is.na(fuel), "Missing", fuel),
+    gearbox = ifelse(is.na(gearbox), "Missing", gearbox),
+    car_type = ifelse(is.na(car_type), "Missing", car_type),
+    type_of_drive = ifelse(is.na(type_of_drive), "Missing", type_of_drive),
+    doors = ifelse(is.na(doors), "Missing", doors),
+    color = ifelse(is.na(color), "Missing", color),
+    `A/C` = ifelse(is.na(`A/C`), "Missing", `A/C`),
+    emission_class = ifelse(is.na(emission_class), "Missing", emission_class),
+
+    fuel = factor(fuel),
+    gearbox = factor(gearbox),
+    car_type = factor(car_type),
+    type_of_drive = factor(type_of_drive),
+    doors = factor(doors),
+    color = factor(color),
+    `A/C` = factor(`A/C`),
+    emission_class = factor(emission_class)
+  ) %>%
+  filter(
+    !is.na(price),
+    !is.na(year),
+    !is.na(mileage),
+    !is.na(engine_capacity),
+    !is.na(horsepower_num)
+  ) %>%
+  filter(
+    price > 0,
+    year > 1900,
+    mileage >= 0,
+    mileage <= 500000,
+    engine_capacity > 0,
+    horsepower_num > 0,
+    seats_amount > 0
+  ) %>%
+  mutate(
+    log_price = log(price)
+  ) %>%
+  select(
+    price, log_price, year, mileage, engine_capacity, horsepower_num,
+    fuel, gearbox, car_type, type_of_drive,
+    doors, seats_amount, color, emission_class, `A/C`
+  )
+```
+
+```{r, echo=FALSE, results='hide'}
+head(car_clean)
+colSums(is.na(car_clean))
+```
+
+```{r}
+dim(car_clean)
+n_before <- nrow(car_raw)
+n_after <- nrow(car_clean)
+
+data.frame(
+  before = n_before,
+  after = n_after,
+  removed = n_before - n_after,
+  removed_pct = round((n_before - n_after) / n_before * 100, 2)
+)
+```
+
+### Data Cleaning Summary
+The dataset was cleaned to ensure consistency and reliability for analysis. Missing values in key numerical variables (price, year, mileage, engine capacity, and horsepower) were removed, while missing values in categorical variables were recoded as a separate “Missing” category to preserve sample size. The variable seats_amount was imputed using the median.
+
+Data types were corrected, and horsepower values were converted from string format into numeric form by extracting the leading digits. Invalid observations, such as non-positive prices, negative mileage, and non-positive engine capacity or horsepower, were filtered out. A log transformation was applied to the price variable to address right-skewness.
+
+After cleaning, the dataset was reduced from 8,413 to 8,292 observations, with only 1.44% of data removed, indicating minimal data loss. Since the proportion of removed observations is very small and primarily due to missing or invalid entries in key numerical variables, it is unlikely to introduce systematic bias.
+
+## Description of Dataset
+The cleaned dataset consists of 8,292 observations, with each observation representing a used car listing. The response variable in this study is price, measured in euros. A log-transformed version of price (log_price) is also used for modeling due to its improved distribution.
+
+The numerical explanatory variables include manufacturing year, mileage (in kilometers), horsepower (horsepower_num), and engine capacity (in cubic centimeters).
+
+The categorical variables include fuel type, gearbox type, car body type, and drive type. Additional categorical variables such as doors, color, emission class, and air conditioning (A/C) are also retained for potential use in model selection.
+
+This cleaned dataset serves as the basis for the subsequent exploratory data analysis and regression modeling.
+
+The selected variables were chosen based on economic relevance and data quality. Key numerical variables (year, mileage, horsepower, engine capacity) are commonly associated with vehicle valuation, while categorical variables capture structural differences between vehicle types. Variables with excessive missingness or limited interpretability were excluded.
+
+Variables such as car_name and post_info were removed as they contain non-informative or unstructured text data. Additionally, user interaction variables such as views and favorite were excluded because they are likely influenced by price rather than being true predictors, which may introduce endogeneity into the model.
+
+
+### Descriptive Statistics
+
+```{r, echo=FALSE}
+desc_table <- car_clean %>%
+  dplyr::select(price, log_price, year, mileage, horsepower_num, engine_capacity) %>%
+  summarise(
+    across(
+      everything(),
+      list(
+        Mean = ~mean(., na.rm = TRUE),
+        Median = ~median(., na.rm = TRUE),
+        SD = ~sd(., na.rm = TRUE),
+        Min = ~min(., na.rm = TRUE),
+        Max = ~max(., na.rm = TRUE)
+      )
+    )
+  ) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = c("Variable", ".value"),
+    names_sep = "_(?=[^_]+$)"
+  ) 
+
+kable(desc_table, digits = 2, caption = "Descriptive statistics for numerical variables.")
+```
+
+```{r, echo=FALSE}
+fuel_tab <- car_clean %>%
+  count(fuel) %>%
+  mutate(Percent = round(100 * n / sum(n), 1)) %>%
+  rename(Category = fuel, Count = n)
+
+gearbox_tab <- car_clean %>%
+  count(gearbox) %>%
+  mutate(Percent = round(100 * n / sum(n), 1)) %>%
+  rename(Category = gearbox, Count = n)
+
+car_type_tab <- car_clean %>%
+  count(car_type) %>%
+  mutate(Percent = round(100 * n / sum(n), 1)) %>%
+  rename(Category = car_type, Count = n)
+
+drive_tab <- car_clean %>%
+  count(type_of_drive) %>%
+  mutate(Percent = round(100 * n / sum(n), 1)) %>%
+  rename(Category = type_of_drive, Count = n)
+
+kables(
+  list(
+    kable(fuel_tab, digits = 1, caption = "Fuel"),
+    kable(gearbox_tab, digits = 1, caption = "Gearbox"),
+    kable(car_type_tab, digits = 1, caption = "Car Type"),
+    kable(drive_tab, digits = 1, caption = "Drive Type")
+  ),
+  caption = "Distribution of some categorical variables"
+)
+```
+
+
+### Distribution of Response Variables
+```{r, echo=FALSE}
+p1 <- ggplot(car_clean, aes(x = price)) +
+  geom_histogram(bins = 30) +
+  labs(title = "Distribution of Price", x = "Price (Euro)", y = "Count")
+
+p2 <- ggplot(car_clean, aes(x = log_price)) +
+  geom_histogram(bins = 30) +
+  labs(title = "Distribution of Log(Price)", x = "Log(Price)", y = "Count")
+
+grid.arrange(p1, p2, ncol = 2)
+```
+
+The distribution of price is strongly right-skewed, with a small number of high-priced vehicles. After log transformation, the distribution becomes more symmetric, making log_price more suitable for regression analysis.
+
+### Distribution of Key Numerical Predictors
+```{r, echo=FALSE}
+num_long <- car_clean %>%
+  dplyr::select(price, mileage, horsepower_num, engine_capacity) %>%
+  pivot_longer(cols = everything(), names_to = "variable", values_to = "value")
+
+ggplot(num_long, aes(x = variable, y = value)) +
+  geom_violin(fill = "grey85", color = "grey30", alpha = 0.9, trim = FALSE) +
+  geom_boxplot(width = 0.12, outlier.alpha = 0.15, fill = "white") +
+  facet_wrap(~ variable, scales = "free", ncol = 2) +
+  labs(
+    title = "Distributions of Key Numerical Variables",
+    x = NULL,
+    y = NULL
+  ) +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+```
+
+The numerical variables show substantial spread and some extreme values, which is typical for used-car data. This supports the use of a log transformation and careful interpretation of results. The violin plots also illustrate the overall distribution shape of each variable.
+
+### Relationships Between Log Price and Numerical Predictors
+```{r, echo=FALSE}
+g1 <- ggplot(car_clean, aes(x = year, y = log_price)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Log(Price) vs Year", x = "Year", y = "Log(Price)")
+
+g2 <- ggplot(car_clean, aes(x = mileage, y = log_price)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Log(Price) vs Mileage", x = "Mileage (km)", y = "Log(Price)")
+
+g3 <- ggplot(car_clean, aes(x = horsepower_num, y = log_price)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Log(Price) vs Horsepower", x = "Horsepower", y = "Log(Price)")
+
+g4 <- ggplot(car_clean, aes(x = engine_capacity, y = log_price)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Log(Price) vs Engine Capacity", x = "Engine Capacity (cc)", y = "Log(Price)")
+
+grid.arrange(g1, g2, g3, g4, ncol = 2)
+```
+
+The scatterplots show clear relationships between log_price and the numerical predictors. Log_price increases with year, horsepower, and engine capacity, and decreases with mileage. These approximately linear trends support the use of a linear regression model on the log-transformed response.
+
+### Relationships Between Log Price and Some Categorical Predictors
+```{r, echo=FALSE}
+b1 <- ggplot(car_clean, aes(x = fuel, y = log_price)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Log(Price) by Fuel Type", x = "Fuel", y = "Log(Price)")
+
+b2 <- ggplot(car_clean, aes(x = gearbox, y = log_price)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Log(Price) by Gearbox", x = "Gearbox", y = "Log(Price)")
+
+b3 <- ggplot(car_clean, aes(x = car_type, y = log_price)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Log(Price) by Car Type", x = "Car Type", y = "Log(Price)")
+
+b4 <- ggplot(car_clean, aes(x = type_of_drive, y = log_price)) +
+  geom_boxplot() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  labs(title = "Log(Price) by Drive Type", x = "Drive Type", y = "Log(Price)")
+
+grid.arrange(b1, b2, b3, b4, ncol = 2)
+```
+
+The boxplots show noticeable differences in log_price across fuel types, gearbox types, car types, and drive types. This suggests that categorical vehicle characteristics may also play an important role in explaining price variation and should be included in the regression model.
+
+### Relationships Among Explanatory Variables
+```{r, echo=FALSE}
+cor_data <- car_clean %>%
+  dplyr::select(year, mileage, horsepower_num, engine_capacity)
+cor_matrix <- cor(cor_data)
+cor_df <- as.data.frame(as.table(cor_matrix))
+colnames(cor_df) <- c("Var1", "Var2", "Correlation")
+
+ggplot(cor_df, aes(x = Var1, y = Var2, fill = Correlation)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = round(Correlation, 2)), size = 4) +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "tomato", midpoint = 0, limits = c(-1, 1)) +
+  labs(title = "Correlation Heatmap for Numerical Predictors", x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+The correlation heatmap shows relationships among the numerical predictors. In particular, horsepower and engine capacity are moderately correlated (≈0.65), indicating some multicollinearity, but not at a level that requires removal.
+
+## Building Model and Model Validation
+
+### Train-Test Split
+```{r, echo=FALSE}
+set.seed(123)
+
+train_index <- createDataPartition(car_clean$log_price, p = 0.7, list = FALSE)
+train_data <- car_clean[train_index, ]
+test_data  <- car_clean[-train_index, ]
+```
+
+```{r}
+dim(train_data)
+dim(test_data)
+```
+
+
+### Candidate Models
+```{r}
+model1 <- lm(
+  log_price ~ year + log(mileage) + horsepower_num + engine_capacity +
+    fuel + gearbox + car_type + type_of_drive +
+    doors + seats_amount + color + emission_class + `A/C`,
+  data = train_data
+)
+```
+
+```{r, echo=FALSE, results='hide'}
+fit_final = step(model1, direction = "backward", test = "F")
+```
+
+```{r}
+model2 <- lm(
+  log_price ~ year + mileage + horsepower_num + engine_capacity +
+    fuel + gearbox + car_type + type_of_drive +
+    doors + seats_amount + color + emission_class + `A/C` +
+    horsepower_num:fuel + mileage:year +
+    engine_capacity:fuel + gearbox:car_type,
+  data = train_data
+)
+```
+
+```{r, echo=FALSE, results='hide'}
+fit_final = step(model2, direction = "backward", test = "F")
+```
+
+```{r}
+model3 <- lm(
+  log_price ~ year + log(mileage) + horsepower_num + engine_capacity +
+    fuel + gearbox + car_type + type_of_drive +
+    doors + seats_amount + color + emission_class + `A/C` +
+    horsepower_num:fuel + mileage:year +
+    engine_capacity:fuel + gearbox:car_type,
+  data = train_data
+)
+```
+
+```{r, echo=FALSE, results='hide'}
+fit_final = step(model3, direction = "backward", test = "F")
+```
+
+```{r}
+model4 <- lm(
+  log_price ~ year + log(mileage) + horsepower_num + engine_capacity +
+    fuel + gearbox + car_type + type_of_drive +
+    doors + seats_amount + color + emission_class + `A/C` +
+    mileage:year + gearbox:car_type,
+  data = train_data
+)
+```
+
+```{r, echo=FALSE, results='hide'}
+fit_final = step(model4, direction = "backward", test = "F")
+```
+
+Model 1: Include all numerical and categorical variables in our dataser  
+Model 2: Added Interaction terms on Model 1  
+Model 3: Applied log transformation for mileage on Model 2  
+Model 4: Deleted variables by back selecting method based on AIC on Model 3  
+
+### Model Comparison
+```{r, echo=FALSE}
+full_model <- model3
+sigma2 <- summary(full_model)$sigma^2
+n <- length(full_model$fitted.values)
+
+calc_cp <- function(model, sigma2, n) {
+  rss <- sum(residuals(model)^2)
+  p <- length(coef(model))
+  cp <- rss / sigma2 - (n - 2 * p)
+  return(cp)
+}
+
+Cp_values <- c(
+  calc_cp(model1, sigma2, n),
+  calc_cp(model2, sigma2, n),
+  calc_cp(model3, sigma2, n),
+  calc_cp(model4, sigma2, n)
+)
+
+model_compare <- data.frame(
+  Model = c("Model 1", "Model 2", "Model 3", "Model 4"),
+  R_squared = c(summary(model1)$r.squared,
+                summary(model2)$r.squared,
+                summary(model3)$r.squared,
+                summary(model4)$r.squared),
+  Adjusted_R2 = c(summary(model1)$adj.r.squared,
+                  summary(model2)$adj.r.squared,
+                  summary(model3)$adj.r.squared,
+                  summary(model4)$adj.r.squared),
+  AIC = c(AIC(model1), AIC(model2), AIC(model3), AIC(model4)),
+  BIC = c(BIC(model1), BIC(model2), BIC(model3), BIC(model4)),
+  Cp = Cp_values
+)
+
+kable(model_compare, digits = 4)
+```
+
+### Selected Final Model
+```{r, echo=FALSE, results='hide'}
+summary(model4)
+```
+
+The four candidate models were compared using R², Adjusted R², AIC, BIC, and Mallows’ Cp to evaluate both model fit and complexity. Model 3 achieves the highest Adjusted R² (0.6825), indicating the best overall fit; however, the improvement over Model 4 is negligible (difference of only 0.0004). In contrast, Model 4 performs best in terms of AIC (10082.88), and Cp (103.02), all of which favor models that achieve a good fit with fewer parameters. Although BIC is not the best, but consider our goal:model that you believe best describes the data, the model 4 is still the best in overall. These results suggest that Model 4 provides a more efficient balance between explanatory power and model simplicity. Therefore, Model 4 is selected as the final model.
+
+### Final Regression Equation
+The final model (Model 4) can be written in the following form:
+
+$\log(price)=\beta_0+\beta_1(year)+\beta_2\log(mileage)+\beta_3(horsepower)+\beta_4(engine_capacity)+\beta_5(fuel)+\beta_6(gearbox)+\beta_7(car\_type)$
+
+$+\beta_8(type\_of\_drive)+\beta_9(doors)+\beta_10(seats\_amount)+\beta_{11}(color)+\beta_{12}(emission\_class)+\beta_{13}(A/C)+\beta_{14}(mileage:year)+$
+
+$\beta_{15}(gearbox:car\_type)+\epsilon$
+
+### Coefficient Interpretation
+```{r, echo=FALSE, results='hide'}
+coef_table <- tidy(model4)
+model4_coef<-kable(coef_table, digits = 4)
+model4_coef
+```
+
+For the numerical predictors:
+
+Year:
+A one-year increase is associated with approximately a 5.86% increase in price, indicating that newer cars are significantly more expensive.
+
+log(Mileage):
+Mileage has a positive main effect (0.0696), but due to the interaction with year, its overall impact depends on vehicle age.
+In general, mileage has a stronger negative effect for newer cars, reflecting faster depreciation.
+
+Horsepower:
+Each additional unit increases price by about 0.29%, suggesting that more powerful cars are valued higher.
+
+Engine Capacity:
+Has a small but statistically significant positive effect on price.
+
+For the categorical predictors:
+
+Fuel Type:
+Several fuel types significantly reduce price compared to the reference.
+For example, gas (-1.18) and petrol + gas (-0.16) have notably lower prices, while other fuel types show no significant difference.
+
+Gearbox:
+Some gearbox types significantly increase price.
+For instance, manual 4-speed (+1.81) has a strong positive effect, while others are not statistically significant.
+
+Car Type:
+Certain vehicle types are more expensive.
+For example, SUV (+0.53), hatchback (+0.46), and limousine (+0.41) show significant positive effects.
+
+Drive Type:
+Front-wheel drive (-0.24) is significantly cheaper, while back-wheel drive shows no strong effect.
+
+Doors:
+Cars with 4/5 doors (+0.12) tend to be more expensive.
+
+Seats Amount:
+Has a small negative effect (-0.026), indicating a weak relationship.
+
+Color:
+Most colors are not significant, but some (e.g., blue, green, turquoise) show lower prices.
+
+Emission Class:
+Higher standards significantly increase price: Euro 5 (+0.41) and Euro 6 (+0.66) have strong positive effects.
+
+Air Conditioning:
+Cars without A/C (-0.24) or with manual A/C (-0.05) have significantly lower prices.
+
+Interaction Part:
+
+Year : Mileage:
+The interaction is significant, indicating that the effect of mileage depends on the age of the car.
+Mileage reduces price more strongly for newer vehicles.
+
+Gearbox : Car Type:
+The effect of gearbox varies across car types.
+For example, manual transmissions often reduce price within specific vehicle categories (e.g., hatchbacks, coupes, SUVs), highlighting non-additive effects.
+
+### Model Validation
+```{r, echo=FALSE}
+pred_train <- predict(model4, newdata = train_data)
+pred_test  <- predict(model4, newdata = test_data)
+
+train_rmse <- RMSE(pred_train, train_data$log_price)
+test_rmse  <- RMSE(pred_test, test_data$log_price)
+
+train_mae <- MAE(pred_train, train_data$log_price)
+test_mae  <- MAE(pred_test, test_data$log_price)
+
+train_mspr <- mean((train_data$log_price - pred_train)^2)
+test_mspr  <- mean((test_data$log_price - pred_test)^2)
+
+validation_results <- data.frame(
+  Dataset = c("Training", "Testing"),
+  RMSE = c(train_rmse, test_rmse),
+  MAE = c(train_mae, test_mae),
+  MSPR = c(train_mspr, test_mspr)
+)
+
+kable(validation_results, digits = 4)
+```
+
+The RMSE, MAE, and MSPR values are very similar between the training and testing datasets, indicating that the model generalizes well and does not exhibit overfitting. Overall, the model shows stable and reliable predictive performance.
+
+## Model Diagnostics
+```{r, echo=FALSE}
+par(mfrow = c(2, 2))
+plot(model4)
+```
+
+```{r, echo=FALSE}
+ols_plot_dffits(model4)
+
+dfb <- dfbetas(model4)
+
+par(mfrow = c(2,2))
+
+plot(dfb[, "year"], main = "DFBETA: year"); abline(h=0, col="red")
+plot(dfb[, "log(mileage)"], main = "DFBETA: log(mileage)"); abline(h=0, col="red")
+plot(dfb[, "horsepower_num"], main = "DFBETA: horsepower"); abline(h=0, col="red")
+plot(dfb[, "engine_capacity"], main = "DFBETA: engine capacity"); abline(h=0, col="red")
+
+```
+
+In the ‘Residuals and Fitted Values’ plot, the red line is nearly horizontal, and the data points are randomly distributed evenly above and below the 0 scaled line, showing no sign of a trumpet shape. We consider that this does not violate the assumption of a linear relationship.
+
+The Q-Q residual plots appears heavy-tailed and the curved pattern, and does not fully satisfy the normality assumption. However, from the perspective of the Central Limit Theorem (CLT), a sample size of 8,000 or more is considered sufficiently large. Therefore, the sampling distributions of the regression coefficients converge to a normal distribution, thereby ensuring that the t-test and p-test are stable and valid.
+
+The Scale-Location plot shows a very slight downward trend in the red line, indicating the presence of slight heteroscedasticity. Although the distribution of the residuals varies slightly within the range of the predicted values, the magnitude of this variation can be ignore. Since the large sample size, this degree of variance inconsistency is unlikely to introduce significant bias into the results.
+
+The Residuals vs Leverage plot indicate that the model is not being influenced by any single data point. All observations lie in the boundaries of Cook’s Distance, meaning that even the outliers identified such as points 3516 and 3182, do not have enough "leverage" to significantly shift the regression slope. The stability of the estimates is good.
+
+The DFFITS plot also indicates that most observations lie within the acceptable range, with only a few points exceeding the threshold of ±2√(p/n). Although some observations have larger DFFITS values, they are not extreme and do not suggest severe instability in the model.
+
+The DFBETAs plots show that most values are close to zero, with no strongly influential observations. This suggests that the model estimates are stable.
+
+```{r, echo=FALSE}
+D <- cooks.distance(model4)
+n <- nrow(model.frame(model4))
+threshold <- 4 / n
+
+plot(D, type = "h", ylab = "Cook's distance", main = "Cook's Distance Plot")
+abline(h = threshold, col = "red", lty = 2)
+
+# Label influential points
+influential_points <- which(D > threshold)
+text(influential_points,
+     D[influential_points],
+     labels = influential_points,
+     pos = 3,
+     cex = 0.7,
+     col = "blue")
+```
+
+The Cook’s distance plot shows that most observations have very small values, indicating limited influence on the fitted model. A few cases (e.g., 2050, 2280, 2452, 4821) have relatively larger values and may warrant further inspection. Overall, only a small subset of observations appears potentially influential.
+
+## Conclusion
+The final regression model achieved an adjusted R² value of approximately 0.6821. The similarity between the results for the training set and the test set indicates that the model does not exhibit severe overfitting and performs reasonably well in terms of predictive ability.
+
+In terms of the main findings, newer vehicles and those with higher horsepower are associated with higher prices, whilst the logarithm of mileage shows a weak negative correlation with price. In the final model, engine Has a small but statistically significant positive effect.
+
+Furthermore, this case study has some limit. The diagnostic results indicate that the model exhibits minor deviations from the regression assumptions, including data non-normality, heteroscedasticity, and the influence of a small number of outliers. Future research could improve the model by incorporating additional market-related variables.
+
+## Reference
+1. Prieto, M., Caemmerer, B., & Baltas, G. (2015). Consumer preferences for used cars: A hedonic pricing approach. *Transportation Research Part A: Policy and Practice, 71*, 114–125. https://doi.org/10.1016/j.tra.2014.11.005
+
+2. CarVertical. (2024). *Serbia used car market transparency index 2024*. Retrieved April 6, 2026, from https://www.carvertical.com/en/transparency-index/serbia
+
+3. Serbian Monitor. (2025, August 6). *Used car prices rise, but sales are booming*. Retrieved April 6, 2026, from https://www.serbianmonitor.com/en/used-car-prices-rise-but-sales-are-booming/
